@@ -76,6 +76,8 @@ API_ACTIONS = {
     "qec_compile": "/qec/compile",
     "qec_run": "/qec/run",
     "create_qec_custom_code": "/qec/custom_codes",
+    "list_qec_custom_codes": "/qec/custom_codes",
+    "delete_qec_custom_code": "/qec/custom_codes/{custom_code_id}",
     "get_qec_custom_code_by_hash": "/experiments/{experiment_id}/qec/custom_codes/{code_hash}",
 }
 
@@ -829,6 +831,31 @@ class ApiClient:
             QECCustomCodeModel: The stored custom code, without its content.
         """
         response = self._post(endpoint=API_ACTIONS["create_qec_custom_code"], json=data.model_dump())
+        return schemas.QECCustomCodeModel.model_validate_json(response.text)
+
+    def list_qec_custom_codes(self, experiment_id: str | None = None) -> list[schemas.QECCustomCodeListItemModel]:
+        """List the user's own custom codes, newest first.
+
+        Args:
+            experiment_id (str | None): Only list the custom codes of this experiment. Defaults to all of them.
+
+        Returns:
+            list[QECCustomCodeListItemModel]: The custom codes with the sizes of their files, without their content.
+        """
+        response = self._get(endpoint=API_ACTIONS["list_qec_custom_codes"], query_params={"experiment_id": experiment_id})
+        return [schemas.QECCustomCodeListItemModel.model_validate(item) for item in response.json()]
+
+    def delete_qec_custom_code(self, custom_code_id: str) -> schemas.QECCustomCodeModel:
+        """Delete one of the user's own custom codes.
+
+        Args:
+            custom_code_id (str): ID of the custom code.
+
+        Returns:
+            QECCustomCodeModel: The deleted custom code.
+        """
+        endpoint = API_ACTIONS["delete_qec_custom_code"].format(custom_code_id=custom_code_id)
+        response = self._delete(endpoint=endpoint)
         return schemas.QECCustomCodeModel.model_validate_json(response.text)
 
     # ------------------------------------------------------------------------

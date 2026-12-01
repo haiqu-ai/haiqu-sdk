@@ -120,6 +120,8 @@ from .schemas import (
     QECCodeListResponseModel,
     QECCompileSubmitModel,
     QECCompilationJobModel,
+    QECCustomCodeListItemModel,
+    QECCustomCodeModel,
     QECCustomCodeSubmitModel,
     QECNoiseModel,
     QECRunSubmitModel,
@@ -285,6 +287,33 @@ def _device_not_found(device_id: str) -> ValueError:
         "Please check input or use `haiqu.list_devices()` to get available devices "
         "or `haiqu.list_simulators()` to get available simulators."
     )
+
+
+def _read_custom_qec_code_content(handle: BinaryIO) -> bytes | None:
+    """Read a QECX file to its end, but never more than one byte past the size limit of custom codes.
+
+    A stream may return fewer bytes than asked for before its end, so it is read until it returns no more.
+
+    Returns:
+        bytes | None: The content, or ``None`` if the handle does not return bytes.
+    """
+    chunks = []
+    remaining = constants.MAX_CUSTOM_QEC_CODE_SIZE_BYTES + 1
+    while remaining > 0:
+        chunk = handle.read(remaining)
+        if not isinstance(chunk, bytes):
+            return None
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _custom_qec_code_too_large(name: str) -> str:
+    """The message for a custom code's QECX file over the size limit."""
+    limit_mb = constants.MAX_CUSTOM_QEC_CODE_SIZE_BYTES // (1024 * 1024)
+    return f"Custom code '{name}' is larger than {limit_mb} MB, the largest QECX file that can be used as a custom code."
 
 
 def _api_error_reason(response) -> str | None:
@@ -4718,10 +4747,10 @@ class Haiqu:
                     new_layer = layers.DeviceLayer.model_validate(layer.model_copy(update={"options": options}))
                     new_layers.append(new_layer)
                 case layers.QECCompilationLayer():
-                    # As in qec_compile, a library code is checked to be compilable; a custom code's file is stored
+                    # As in qec_run, a library code is checked to be runnable; a custom code's file is stored
                     # once every other check has passed, below.
                     if not self._is_custom_qec_code(layer.code):
-                        self._check_library_code_compilable(layer.code)
+                        self._check_library_code_compilable(layer.code, for_sampling=True)
                     new_layers.append(layer)
                 case _:
                     new_layers.append(layer)
@@ -6238,8 +6267,8 @@ class Haiqu:
                 ``"stabilizer"``, ``"subsystem_css"``, ``"subsystem_stabilizer"``. Defaults to
                 ``None``, no code type filter.
             completeness (list[str] | None): Keep the codes in these completeness tiers:
-                ``"full"``, ``"partial"``, ``"metadata_only"``, as explained in
-                `Completeness tiers <https://docs.haiqu.ai/reference/run/qec_codes#completeness-tiers>`__.
+                ``"full"``, ``"compilable"``, ``"metadata_only"``, as explained in
+                `Completeness tiers <https://docs.haiqu.ai/core_features/qec_code_library#completeness-tiers>`__.
                 Defaults to ``None``, no completeness filter.
             n (list[int] | None): Keep the codes with one of these numbers of physical qubits.
                 Defaults to ``None``, no filter on the number of physical qubits.
@@ -6306,7 +6335,7 @@ class Haiqu:
 
         A ``.qecx`` file holds the definition of a code together with the circuits that implement
         its operations, as far as these are available. Codes in the ``"metadata_only"`` tier have
-        no file (see `Completeness tiers <https://docs.haiqu.ai/reference/run/qec_codes#completeness-tiers>`__).
+        no file (see `Completeness tiers <https://docs.haiqu.ai/core_features/qec_code_library#completeness-tiers>`__).
 
         Args:
             slug (str): Slug of the code, as listed by ``haiqu.list_qec_codes``, e.g.
@@ -6315,7 +6344,7 @@ class Haiqu:
         Returns:
             bytes: The content of the code's ``.qecx`` file. Currently, downloading is not
             available, and the call raises ``requests.HTTPError`` for every code that has a
-            file (see `Current limitations <https://docs.haiqu.ai/reference/run/qec_codes#current-limitations>`__).
+            file.
 
         Raises:
             ValueError: If the library has no code with this slug, or the code is in the
@@ -6333,6 +6362,67 @@ class Haiqu:
                 raise ValueError(f"QEC code '{slug}' has no QECX file (metadata_only completeness).") from None
             raise e
 
+    @errors.graceful_api_errors_message
+    def list_qec_custom_codes(self, experiment_id: str | None = None) -> list[QECCustomCodeListItemModel]:
+        """List your custom codes, the ``.qecx`` files you have used as codes, newest first.
+
+        Each custom code is listed with the size of its file, but without its content. A custom code is
+        stored with the experiment it was first used in, and again for each other experiment it is used in.
+
+        Args:
+            experiment_id (str | None): Only list the custom codes of the experiment with this ID. Defaults to
+                ``None``, the custom codes of all your experiments.
+
+        Returns:
+            list[QECCustomCodeListItemModel]: Your custom codes.
+
+        Raises:
+            requests.HTTPError: If the request fails. In a notebook, an error message is shown and ``None``
+                is returned instead.
+
+        Examples:
+            >>> codes = haiqu.list_qec_custom_codes()
+            >>> [(code.slug, code.size_bytes) for code in codes]
+            [('my_code-3f9a1c2e', 15746)]
+        """
+        return self._client.list_qec_custom_codes(experiment_id=experiment_id)
+
+    @errors.graceful_api_errors_message
+    def delete_qec_custom_code(self, custom_code: str | QECCustomCodeModel) -> QECCustomCodeModel:
+        """Delete one of your custom codes.
+
+        Circuits compiled to the custom code can't be run any more once it is deleted. Using the same
+        ``.qecx`` file again stores it as a new custom code, with a new slug.
+
+        Args:
+            custom_code (str | QECCustomCodeModel): The custom code, given by its ID, as listed by
+                ``haiqu.list_qec_custom_codes``, or as the custom code itself.
+
+        Returns:
+            QECCustomCodeModel: The deleted custom code.
+
+        Raises:
+            ValueError: If you have no custom code with this ID.
+            requests.HTTPError: If the request fails for another reason, for example because it was made
+                with a temporary API key, which can't delete anything. In a notebook, an error message is
+                shown and ``None`` is returned instead.
+
+        Examples:
+            >>> for code in haiqu.list_qec_custom_codes():
+            ...     if code.slug.startswith("my_code-"):
+            ...         haiqu.delete_qec_custom_code(code)
+        """
+        custom_code_id = custom_code.id if isinstance(custom_code, QECCustomCodeModel) else custom_code
+        try:
+            return self._client.delete_qec_custom_code(custom_code_id=custom_code_id)
+        except HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                raise ValueError(
+                    f"Custom code '{custom_code_id}' not found. Pass the ID of a custom code, not its slug; "
+                    "`haiqu.list_qec_custom_codes()` lists your custom codes with their IDs."
+                ) from None
+            raise
+
     def _fetch_qec_code(self, slug: str) -> QECCodeModel:
         """Return the library code with `slug`, raising ValueError if the library has none."""
         try:
@@ -6344,8 +6434,10 @@ class Haiqu:
                 ) from None
             raise e
 
-    def _check_library_code_compilable(self, slug: str) -> None:
-        """Raise ValueError if `slug` names a library code that cannot be compiled to.
+    def _check_library_code_compilable(self, slug: str, for_sampling: bool = False) -> None:
+        """Raise ValueError if `slug` names a library code that cannot be compiled to, or with `for_sampling`, run.
+
+        A code in the 'full' or 'compilable' tier can be compiled to; only a 'full' one can be sampled.
 
         The code is always fetched, so a stale QECCodeModel given by the user doesn't skip the check. A slug the
         library does not have is left to the server, since it can also name one of the user's custom codes; if it
@@ -6357,11 +6449,24 @@ class Haiqu:
             if e.response is not None and e.response.status_code == 404:
                 return
             raise e
-        if code_model.completeness != "full":
+        if for_sampling and code_model.completeness == "compilable":
+            raise ValueError(
+                f"QEC code '{slug}' has 'compilable' completeness: it can be compiled to with `haiqu.qec_compile`, "
+                "but it can't be sampled yet. Only codes with 'full' completeness can be run. "
+                "Use `haiqu.list_qec_codes(completeness=['full'])` to browse runnable codes."
+            )
+        if for_sampling and code_model.completeness != "full":
+            raise ValueError(
+                f"QEC code '{slug}' has '{code_model.completeness}' completeness and can't be run. "
+                "Only codes with 'full' completeness can be run. "
+                "Use `haiqu.list_qec_codes(completeness=['full'])` to browse runnable codes."
+            )
+        if code_model.completeness not in ("full", "compilable"):
             raise ValueError(
                 f"QEC code '{slug}' has '{code_model.completeness}' completeness and cannot be compiled to. "
-                "Only codes with 'full' completeness provide the circuit implementations required for compilation. "
-                "Use `haiqu.list_qec_codes(completeness=['full'])` to browse compilable codes."
+                "Only codes with 'full' or 'compilable' completeness provide the circuit implementations required "
+                "for compilation. Use `haiqu.list_qec_codes(completeness=['full', 'compilable'])` to browse "
+                "compilable codes."
             )
 
     @errors.graceful_api_errors_message
@@ -6377,9 +6482,9 @@ class Haiqu:
 
         Each circuit is encoded into the chosen code, and error-correction cycles are inserted between
         its logical gates, as explained in
-        `Error-correction cycles <https://docs.haiqu.ai/reference/run/qec_compile#error-correction-cycles>`__.
+        `Error-correction cycles <https://docs.haiqu.ai/core_features/qec_compilation#error-correction-cycles>`__.
         The operations a circuit can contain are listed in
-        `Supported logical operations <https://docs.haiqu.ai/reference/run/qec_compile#supported-logical-operations>`__.
+        `Supported logical operations <https://docs.haiqu.ai/core_features/qec_compilation#supported-logical-operations>`__.
         The compilation runs asynchronously on the Haiqu cloud as a job, which produces one compiled
         circuit for each given circuit, ready to be passed to ``haiqu.qec_run``.
 
@@ -6399,8 +6504,8 @@ class Haiqu:
 
                 - A code of the Haiqu QEC code library, given by its slug, e.g. ``"color_488_d3"``, or as a
                   code returned by ``haiqu.get_qec_code`` or ``haiqu.list_qec_codes``. Only codes in the
-                  ``"full"`` completeness tier can be compiled to (see
-                  `Completeness tiers <https://docs.haiqu.ai/reference/run/qec_codes#completeness-tiers>`__).
+                  ``"full"`` and ``"compilable"`` completeness tiers can be compiled to (see
+                  `Completeness tiers <https://docs.haiqu.ai/core_features/qec_code_library#completeness-tiers>`__).
                   The current data of the code is always fetched from the library, also when a code model
                   is given.
                 - A custom code, given as the path to its QECX file, as a ``pathlib.Path`` or a string,
@@ -6416,7 +6521,10 @@ class Haiqu:
 
                 A custom code belongs to the current experiment and is identified by its content: the same
                 content is stored once, however often and under whatever file name it is given, and an
-                edited file becomes a new custom code. A QECX file may be at most 5 MB. It is neither
+                edited file becomes a new custom code. A QECX file may be at most 5 MB, and the Haiqu cloud
+                refuses a file that describes more than it can load, for example a register of more than
+                10,000 qubits. List your stored custom codes with ``haiqu.list_qec_custom_codes`` and delete
+                those you no longer need with ``haiqu.delete_qec_custom_code``. Otherwise the file is neither
                 checked against the code library nor validated in this call, so a file that is malformed or
                 cannot be compiled to makes the job fail. This includes well-formed files whose operations do
                 not match what the file declares about them, for example a measurement that is declared to
@@ -6433,12 +6541,12 @@ class Haiqu:
                 - ``ec_cycle_frequency`` (int): A non-negative integer ``N``: an error-correction cycle
                   is inserted after every ``N`` layers that contain a logical gate, and ``0`` inserts no
                   cycles. Defaults to 1. See
-                  `Error-correction cycles <https://docs.haiqu.ai/reference/run/qec_compile#error-correction-cycles>`__.
+                  `Error-correction cycles <https://docs.haiqu.ai/core_features/qec_compilation#error-correction-cycles>`__.
                 - ``variant_selections`` (dict | None): The variants, alternative implementations declared
                   by the code, to use for the code's operations, given by name, e.g.
                   ``{"error_correction_cycle": "<name>"}``. Defaults to ``None``, the code's default
                   variant for every operation. See
-                  `Variant selections <https://docs.haiqu.ai/reference/run/qec_compile#variant-selections>`__.
+                  `Variant selections <https://docs.haiqu.ai/core_features/qec_compilation#variant-selections>`__.
                 - ``add_layer_barriers`` (bool): Whether to place a barrier at every boundary between
                   consecutive logical layers of the compiled circuit. Defaults to ``False``.
 
@@ -6450,14 +6558,15 @@ class Haiqu:
             returns the compiled circuits.
 
         Raises:
-            ValueError: If a library code is not in the ``"full"`` tier, or a custom code's file is empty. A
-                slug that names no code makes the job fail.
+            ValueError: If a library code is not in the ``"full"`` or ``"compilable"`` tier, or a custom code's file is empty or
+                larger than 5 MB, or the Haiqu cloud refuses to store it: because it exceeds a limit of what
+                can be loaded, because the request was made with a temporary API key, or for another reason;
+                the message gives the reason. A slug that names no code makes the job fail.
             FileNotFoundError: If ``code`` is a path, or a string containing ``/`` or ``\\``, that does not
                 exist.
             TypeError: If ``code`` is a file opened in text mode, or of a type not listed above.
-            requests.HTTPError: If a custom code's QECX file is larger than 5 MB (status 413), or a request
-                fails for another reason. In a notebook, an error message is shown and ``None`` is returned
-                instead.
+            requests.HTTPError: If a request fails for another reason. In a notebook, an error message is shown
+                and ``None`` is returned instead.
 
         Examples:
             >>> from qiskit import QuantumCircuit
@@ -6532,13 +6641,13 @@ class Haiqu:
         with a logical error rate. A circuit that is not compiled yet is compiled to ``code`` during the
         run. The run executes asynchronously on the Haiqu cloud as a job. The noise model, the decoders
         and the results are explained in
-        `Noise model <https://docs.haiqu.ai/reference/run/qec_run#noise-model>`__,
-        `Decoders <https://docs.haiqu.ai/reference/run/qec_run#decoders>`__ and
-        `Reading results <https://docs.haiqu.ai/reference/run/qec_run#reading-results>`__.
+        `Noise model <https://docs.haiqu.ai/core_features/qec_noise_models#noise-model>`__,
+        `Decoders <https://docs.haiqu.ai/core_features/qec_decoders>`__ and
+        `Reading results <https://docs.haiqu.ai/core_features/qec_results#reading-results>`__.
 
         By default, noise is applied everywhere in the compiled circuit. The ``toggles`` argument
         restricts it to selected parts, as explained in
-        `Targeted noise in QEC runs <https://docs.haiqu.ai/reference/run/qec_noise>`__.
+        `Targeted noise in QEC runs <https://docs.haiqu.ai/core_features/qec_noise_models#targeted-noise>`__.
 
         Problems that are found when the job runs, such as a decoder that cannot decode a circuit, do not
         raise an error in this call. They make the job fail, and the job's
@@ -6555,18 +6664,19 @@ class Haiqu:
             noise (QECNoiseModel | dict): Required. The noise model, as a
                 :class:`~haiqu.sdk.schemas.QECNoiseModel` or as a dict with the keys ``"p1q"``, ``"p2q"``
                 and ``"p_meas"``, each a probability in ``[0, 1]``. See
-                `Noise model <https://docs.haiqu.ai/reference/run/qec_run#noise-model>`__.
+                `Noise model <https://docs.haiqu.ai/core_features/qec_noise_models#noise-model>`__.
             sampler (str): The sampler, ``"stim"``. Defaults to ``"stim"``.
             decoder (str): The decoder, one of ``"auto"``, ``"pymatching"``, ``"chromobius"``, ``"bposd"``
-                and ``"tesseract"``. ``"auto"`` selects the first decoder the code's QECX file declares, in
-                the order ``"chromobius"``, ``"pymatching"``, ``"tesseract"``, ``"bposd"``, and
-                ``"pymatching"`` for a code whose file declares none, custom codes included; the library's
-                color codes get ``"chromobius"``. Each decoder has limits: ``"pymatching"`` does not reliably
+                and ``"tesseract"``. ``"auto"`` selects ``"tesseract"`` for a code whose QECX file declares
+                Chromobius or declares no decoder, custom codes included, and otherwise the first decoder the
+                file declares, in the order ``"pymatching"``, ``"tesseract"``, ``"bposd"``. It never selects
+                ``"chromobius"``: the library's color codes get ``"tesseract"``, so name ``"chromobius"`` for
+                a faster, less accurate decoding of them. Each decoder has limits: ``"pymatching"`` does not reliably
                 correct color codes; ``"chromobius"`` needs color information in the code's file, decodes
                 less accurately across a logical S gate and fails on some circuits; ``"bposd"`` is slow and
                 can decode some single faults on small codes incorrectly; ``"tesseract"`` is the most
-                accurate but much slower, and its decoding can outlast the job's 30-minute limit. Defaults
-                to ``"auto"``. See `Decoders <https://docs.haiqu.ai/reference/run/qec_run#decoders>`__.
+                accurate but much slower, and its decoding can outlast the job's 12-hour limit. Defaults
+                to ``"auto"``. See `Decoders <https://docs.haiqu.ai/core_features/qec_decoders>`__.
             seed (int | None): Random seed of the sampling, a non-negative integer. With a seed, the
                 sampling is reproducible: the same circuits, arguments and seed give the same results.
                 Defaults to ``None``, no seed.
@@ -6576,7 +6686,7 @@ class Haiqu:
                 its slug, e.g. ``"color_488_d3"``, or as a code model, or a custom code, given as the path to
                 its QECX file or as a file opened in binary mode. Required when a circuit is not compiled yet.
                 Only library codes in the ``"full"`` completeness tier can be used (see
-                `Completeness tiers <https://docs.haiqu.ai/reference/run/qec_codes#completeness-tiers>`__),
+                `Completeness tiers <https://docs.haiqu.ai/core_features/qec_code_library#completeness-tiers>`__),
                 and the current data of a library code is always fetched from the library, also when a code
                 model is given; a slug that names no code makes the job fail. Compiled circuits run with the
                 code they were compiled to, so ``code`` is not needed for them; when it is given, it must be
@@ -6589,17 +6699,17 @@ class Haiqu:
             job_description (str | None): Description of the run job. Defaults to ``None``, no description.
             toggles (dict | None): The parts of the compiled circuit that receive noise, as a dict with up
                 to three keys, explained in
-                `Targeted noise in QEC runs <https://docs.haiqu.ai/reference/run/qec_noise>`__. A malformed
+                `Targeted noise in QEC runs <https://docs.haiqu.ai/core_features/qec_noise_models#targeted-noise>`__. A malformed
                 dict makes the job fail. Defaults to ``None``, noise everywhere.
             **compilation_options: Options for compiling logical circuits during the run, the same as those
                 of `qec_compile <https://docs.haiqu.ai/reference/run/qec_compile>`__, given as keyword
                 arguments:
 
                 - ``ec_cycle_frequency`` (int): Where error-correction cycles are inserted. Defaults to 1.
-                  See `Error-correction cycles <https://docs.haiqu.ai/reference/run/qec_compile#error-correction-cycles>`__.
+                  See `Error-correction cycles <https://docs.haiqu.ai/core_features/qec_compilation#error-correction-cycles>`__.
                 - ``variant_selections`` (dict | None): The variants to use for the code's operations.
                   Defaults to ``None``, the code's default variant for every operation. See
-                  `Variant selections <https://docs.haiqu.ai/reference/run/qec_compile#variant-selections>`__.
+                  `Variant selections <https://docs.haiqu.ai/core_features/qec_compilation#variant-selections>`__.
                 - ``add_layer_barriers`` (bool): Whether to place a barrier at every boundary between
                   consecutive logical layers of the compiled circuit. Defaults to ``False``.
 
@@ -6615,14 +6725,15 @@ class Haiqu:
             ValueError: If a circuit is not compiled and no ``code`` is given, if ``code`` is a library code
                 that is not in the ``"full"`` tier, if ``code`` is not the code a compiled circuit was compiled
                 to, if ``sampler`` or ``decoder`` is not one of the supported values, if ``noise``, ``shots`` or
-                ``seed`` has an invalid value, or if a custom code's file is empty. These checks are made before
-                any circuit is logged or any custom code is stored.
+                ``seed`` has an invalid value, or if a custom code's file is empty or larger than 5 MB. These
+                checks are made before any circuit is logged or any custom code is stored. ``ValueError`` is
+                also raised, before any circuit is logged, if the Haiqu cloud refuses to store a custom code,
+                for the reasons given for `qec_compile <https://docs.haiqu.ai/reference/run/qec_compile>`__.
             FileNotFoundError: If ``code`` is a path, or a string containing ``/`` or ``\\``, that does not
                 exist.
             TypeError: If ``code`` is a file opened in text mode, or of a type not listed above.
-            requests.HTTPError: If a custom code's QECX file is larger than 5 MB (status 413), or a request
-                fails for another reason. In a notebook, an error message is shown and ``None`` is returned
-                instead.
+            requests.HTTPError: If a request fails for another reason. In a notebook, an error message is shown
+                and ``None`` is returned instead.
 
         Examples:
             >>> from qiskit import QuantumCircuit
@@ -6701,7 +6812,7 @@ class Haiqu:
         )
 
         if code is not None and not self._is_custom_qec_code(code):
-            self._check_library_code_compilable(code.slug if isinstance(code, QECCodeModel) else code)
+            self._check_library_code_compilable(code.slug if isinstance(code, QECCodeModel) else code, for_sampling=True)
 
         # Resolved after the checks above, so that a rejected call never uploads a custom code, and before the
         # circuits are logged, so that a code that doesn't match the compiled circuits logs nothing
@@ -6765,13 +6876,21 @@ class Haiqu:
         self._check_qec_code_matches_compiled(circuits, stored_slug, f"the custom code in '{name}'")
         if stored_slug is not None:
             return stored_slug
-        custom_code = self._client.create_qec_custom_code(
-            data=QECCustomCodeSubmitModel(
-                experiment_id=self._experiment.id,
-                name=name,
-                content=base64.b64encode(content).decode("ascii"),
+        try:
+            custom_code = self._client.create_qec_custom_code(
+                data=QECCustomCodeSubmitModel(
+                    experiment_id=self._experiment.id,
+                    name=name,
+                    content=base64.b64encode(content).decode("ascii"),
+                )
             )
-        )
+        except HTTPError as e:
+            # A file over a limit (413, 422) or a temporary key (403)
+            if e.response is not None and e.response.status_code in (403, 413, 422):
+                reason = _api_error_reason(e.response)
+                if reason is not None:
+                    raise ValueError(f"Custom code '{name}' was not stored: {reason}") from None
+            raise
         return custom_code.slug
 
     @staticmethod
@@ -6798,7 +6917,9 @@ class Haiqu:
         """
         if isinstance(code, (str, os.PathLike)):
             path = Path(code)
-            name, content = path.name, path.read_bytes()
+            name = path.name
+            with path.open("rb") as handle:
+                content = _read_custom_qec_code_content(handle)
         else:
             if not hasattr(code, "read"):
                 raise TypeError(
@@ -6808,8 +6929,8 @@ class Haiqu:
                 )
             # A file opened in text mode is refused before it is read, since reading a QECX file as text
             # can fail or corrupt it. Any other handle must return bytes.
-            read = None if isinstance(code, io.TextIOBase) else code.read()
-            if not isinstance(read, bytes):
+            read = None if isinstance(code, io.TextIOBase) else _read_custom_qec_code_content(code)
+            if read is None:
                 raise TypeError(
                     'A custom code handle must be opened in binary mode: pass `open(path, "rb")` as `code`, '
                     "or the path itself."
@@ -6819,6 +6940,8 @@ class Haiqu:
             name = os.path.basename(handle_name) if isinstance(handle_name, str) else ""
 
         name = name or "custom_code"
+        if len(content) > constants.MAX_CUSTOM_QEC_CODE_SIZE_BYTES:
+            raise ValueError(_custom_qec_code_too_large(name))
         if not content:
             raise ValueError(
                 f"Custom code '{name}' is empty: the QECX file has no content, or its handle was already read "

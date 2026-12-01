@@ -24,6 +24,9 @@ MAX_COMPRESSION_TIME = 3600  # 1 hour
 # Maximum size (bytes) of notebook/script source logged.
 MAX_SOURCE_FILE_SIZE = 5_000_000  # 5 MB
 
+# Maximum size (bytes) of the QECX file of a custom QEC code, as the Haiqu API accepts it.
+MAX_CUSTOM_QEC_CODE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
+
 # The fit builds a dense 2^n x 2^n unitary; cap n on server memory (not an API limit).
 MAX_SU2_EQUIVARIANT_COMPILATION_QUBITS = 10
 

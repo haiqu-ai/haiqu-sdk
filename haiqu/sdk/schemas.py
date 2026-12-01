@@ -4072,9 +4072,9 @@ class QECCodeModel(BaseModel):
         k (int | None): Number of logical qubits, ``None`` when not available.
         d (int | dict | None): Code distance. For a code whose X and Z distances differ, a dict
             with the keys ``"X"`` and ``"Z"``. ``None`` when not available.
-        completeness (str): Completeness tier of the code: ``"full"``, ``"partial"`` or
+        completeness (str): Completeness tier of the code: ``"full"``, ``"compilable"`` or
             ``"metadata_only"``, as explained in
-            `Completeness tiers <https://docs.haiqu.ai/reference/run/qec_codes#completeness-tiers>`__.
+            `Completeness tiers <https://docs.haiqu.ai/core_features/qec_code_library#completeness-tiers>`__.
         description (str | None): Short description of the code, ``None`` when not available.
         stabilizers (dict | None): Stabilizer generators of the code, ``None`` when not available.
         logical_operators (dict | None): Logical operators of the code, ``None`` when not available.
@@ -4151,12 +4151,18 @@ class QECCustomCodeModel(BaseModel):
     creation_date: datetime
 
 
+class QECCustomCodeListItemModel(QECCustomCodeModel):
+    """A custom code in the list of the user's custom codes, with the size of its file. The content is never returned."""
+
+    size_bytes: int  # size of the stored QECX file
+
+
 class QECNoiseModel(BaseModel):
     """Uniform noise parameters for a QEC run.
 
     A plain dict with the keys ``p1q``, ``p2q`` and ``p_meas`` is accepted wherever a noise model
     is. Where each noise channel is applied is explained in
-    `Noise model <https://docs.haiqu.ai/reference/run/qec_run#noise-model>`__.
+    `Noise model <https://docs.haiqu.ai/core_features/qec_noise_models#noise-model>`__.
 
     Attributes:
         p1q (float): Depolarizing probability of single-qubit gates, in ``[0, 1]``.
@@ -4299,7 +4305,7 @@ class QECRunResultModel(BaseModel):
     """Decoded result of a QEC run for one circuit.
 
     How to read the counts and the logical error rate is explained in
-    `Reading results <https://docs.haiqu.ai/reference/run/qec_run#reading-results>`__.
+    `Reading results <https://docs.haiqu.ai/core_features/qec_results#reading-results>`__.
 
     Attributes:
         counts (dict[str, int]): Decoded counts of the circuit's classical bits in the logical
@@ -4308,7 +4314,7 @@ class QECRunResultModel(BaseModel):
             group.
         logical_error_rate (float): Fraction of the shots the decoder got wrong. The precise
             definition is given in
-            `Reading results <https://docs.haiqu.ai/reference/run/qec_run#reading-results>`__.
+            `Reading results <https://docs.haiqu.ai/core_features/qec_results#reading-results>`__.
         shots (int): Number of shots.
         decoder (str): The decoder actually used, with ``"auto"`` resolved to its concrete
             choice.
@@ -4392,7 +4398,7 @@ class QECRunJobModel(_QECJobErrorsMixin, BaseJobModel):
             haiqu.sdk.exceptions.JobFailedError: If the job failed. The message describes the problem,
                 and the exception's ``logs`` holds all log messages of the job.
             haiqu.sdk.exceptions.JobCancelledError: If the job was cancelled, by the user or because it
-                exceeded the time limit of 30 minutes, which the message then says.
+                exceeded the time limit of 12 hours, which the message then says.
         """
         super().result()
 
