@@ -38,7 +38,6 @@ from .constants import (
     MAX_MATH_EXPRESSION_LENGTH,
     MAX_OBSERVABLE_QUBITS,
     MAX_ORBITALS,
-    MAX_TOMOGRAPHY_AXIS_QUBITS,
     MAX_TOMOGRAPHY_GRID_POINTS,
     MIN_DL_INTERVAL_WIDTH,
 )
@@ -1949,7 +1948,7 @@ Bitstring = Annotated[
 ]
 
 # One entry per spatial axis. `strict` on the integer counts keeps a boolean from being coerced to 1.
-_AxisQubits = Annotated[int, Field(strict=True, ge=1, le=MAX_TOMOGRAPHY_AXIS_QUBITS)]
+_AxisQubits = Annotated[int, Field(strict=True, ge=1)]
 _AxisBasisCount = Annotated[int, Field(strict=True, ge=1)]
 # A family name, or the axis' own basis functions as expressions in `x`.
 _AxisBasisFunctions = Union[str, List[Annotated[str, Field(min_length=1, max_length=MAX_MATH_EXPRESSION_LENGTH)]]]

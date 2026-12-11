@@ -88,9 +88,6 @@ class CompressionFineTuning(str, enum.Enum):
 # Named basis families a function-tomography fit can be expressed in.
 TOMOGRAPHY_FAMILIES = ("legendre", "chebyshev_t", "fourier")
 
-# Maximum qubits encoding one spatial axis of a tomography register.
-MAX_TOMOGRAPHY_AXIS_QUBITS = 40
-
 # Maximum register points a custom tomography grid may hold; every point's coordinates travel in the request.
 MAX_TOMOGRAPHY_GRID_POINTS = 2**20
 
